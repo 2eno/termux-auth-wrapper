@@ -4,3 +4,5 @@ config/ssh-hosts.conf
 *.taw-new.*
 *.taw-backup
 *.whl
+
+graphify-out/
