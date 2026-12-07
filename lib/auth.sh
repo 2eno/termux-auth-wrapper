@@ -156,14 +156,17 @@ taw_authenticate() {
         return 1
     fi
 
-    if ! taw_lock_acquire auth "$TAW_LOCK_TIMEOUT"; then
-        taw_err "Timed out waiting for another authentication in progress (${TAW_LOCK_TIMEOUT}s)."
-        return 1
-    fi
-    # Release the lock even if we are killed during the dialog
+    # Release the lock even if we are killed. Traps are set before the lock is
+    # taken (release is a no-op until it is held). Note: bash runs a trap only
+    # after the current foreground child (the dialog) has finished.
     trap 'taw_lock_release' EXIT
     trap 'taw_lock_release; trap - EXIT; exit 130' INT
     trap 'taw_lock_release; trap - EXIT; exit 143' TERM
+    if ! taw_lock_acquire auth "$TAW_LOCK_TIMEOUT"; then
+        trap - EXIT INT TERM
+        taw_err "Timed out waiting for another authentication in progress (${TAW_LOCK_TIMEOUT}s)."
+        return 1
+    fi
     # A parallel call may have authenticated while we were waiting
     if [[ $nocache != true ]] && taw_cache_valid "$key"; then
         taw_lock_release

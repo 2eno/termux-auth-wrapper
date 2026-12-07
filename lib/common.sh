@@ -322,19 +322,36 @@ _taw_lock_stale() {
     return 1
 }
 
+# Remove a stale lock. Reapers are serialised by a short-lived mutex directory
+# and re-check staleness while holding it, so a waiter that saw the old stale
+# lock cannot delete a fresh lock another waiter created in the meantime.
+_taw_lock_reap() {
+    local lockdir=$1 reap="$1.reap" trash mtime
+    if ! mkdir "$reap" 2>/dev/null; then
+        # Mutex left behind by a killed reaper: drop it after 10 s
+        mtime=$(stat -c %Y "$reap" 2>/dev/null) || return 0
+        (( $(taw_now) - mtime >= 10 )) && rmdir "$reap" 2>/dev/null
+        sleep 0.1
+        return 0
+    fi
+    if [[ -d $lockdir ]] && _taw_lock_stale "$lockdir"; then
+        trash="$lockdir.stale.$$.$RANDOM"
+        if mv "$lockdir" "$trash" 2>/dev/null; then
+            taw_debug "Removed stale lock $lockdir"
+            rm -rf "$trash"
+        fi
+    fi
+    rmdir "$reap" 2>/dev/null
+    return 0
+}
+
 taw_lock_acquire() {
     # $1 = name, $2 = timeout in seconds
-    local lockdir="$TAW_RUNTIME_DIR/$1.lock" max=$(( ${2:-60} * 10 )) waited=0 trash
+    local lockdir="$TAW_RUNTIME_DIR/$1.lock" max=$(( ${2:-60} * 10 )) waited=0
     taw_ensure_dir "$TAW_RUNTIME_DIR" 700
     while ! mkdir "$lockdir" 2>/dev/null; do
         if _taw_lock_stale "$lockdir"; then
-            # Atomic rename: only one waiter wins; a loser's mv fails and it
-            # retries mkdir instead of deleting someone else's fresh lock.
-            trash="$lockdir.stale.$$.$RANDOM"
-            if mv "$lockdir" "$trash" 2>/dev/null; then
-                taw_debug "Removed stale lock $lockdir"
-                rm -rf "$trash"
-            fi
+            _taw_lock_reap "$lockdir"
             continue
         fi
         if (( waited >= max )); then
