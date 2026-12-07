@@ -125,6 +125,7 @@ taw_debug "su: $SU_BIN"
 # --- Authentication ----------------------------------------------------------
 desc_cmd="root shell"
 (($#)) && desc_cmd=$*
+desc_cmd=${desc_cmd//[[:cntrl:]]/ }
 (( ${#desc_cmd} > 160 )) && desc_cmd="${desc_cmd:0:157}..."
 if taw_is_true "$TAW_AUDIT_LOG_ARGS"; then
     TAW_AUDIT_DETAIL="user=${opt_user:-root} cmd=$desc_cmd"
