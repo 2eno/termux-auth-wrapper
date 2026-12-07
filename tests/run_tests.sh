@@ -189,7 +189,14 @@ if command -v shellcheck >/dev/null 2>&1; then
         bad "shellcheck" "$out"
     fi
 else
-    printf '  (shellcheck not installed – skipped)\n'
+    if [[ -n ${CI:-} ]]; then
+        bad "shellcheck is required in CI (CI=${CI}) but not installed"
+    else
+        printf '  (shellcheck not installed – skipped)\n'
+    fi
+fi
+if [[ -n ${CI:-} ]] && ! command -v jq >/dev/null 2>&1; then
+    bad "jq is required in CI (CI=${CI}) but not installed"
 fi
 for f in "$REPO"/install.sh "$REPO"/uninstall.sh "$REPO"/lib/*.sh "$REPO"/wrappers/* "$REPO"/bin/termux-auth; do
     bash -n "$f" || bad "Syntax $f"
