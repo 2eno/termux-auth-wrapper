@@ -293,15 +293,65 @@ taw_find_real() {
 # --- Locking (mkdir-based, no flock dependency) ------------------------------
 _TAW_HELD_LOCK=""
 
+# Start time of a process (field 22 of /proc/PID/stat); detects PID reuse.
+_taw_pid_start() {
+    local stat rest
+    stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+    rest=${stat##*) }
+    local -a f
+    read -ra f <<<"$rest"
+    printf '%s' "${f[19]:-}"
+}
+
+# 0 if the lock is stale. The pid file holds "PID STARTTIME". A lock without a
+# readable pid file (holder died between mkdir and the write) is stale once
+# its directory is older than TAW_LOCK_NOPID_GRACE seconds.
+_taw_lock_stale() {
+    local lockdir=$1 pid="" start="" mtime cur
+    read -r pid start <"$lockdir/pid" 2>/dev/null || true
+    if [[ -z $pid ]]; then
+        mtime=$(stat -c %Y "$lockdir" 2>/dev/null) || return 1
+        (( $(taw_now) - mtime >= ${TAW_LOCK_NOPID_GRACE:-5} ))
+        return
+    fi
+    kill -0 "$pid" 2>/dev/null || return 0
+    if [[ -n $start ]]; then
+        cur=$(_taw_pid_start "$pid") || return 0
+        [[ $cur != "$start" ]] && return 0
+    fi
+    return 1
+}
+
+# Remove a stale lock. Reapers are serialised by a short-lived mutex directory
+# and re-check staleness while holding it, so a waiter that saw the old stale
+# lock cannot delete a fresh lock another waiter created in the meantime.
+_taw_lock_reap() {
+    local lockdir=$1 reap="$1.reap" trash mtime
+    if ! mkdir "$reap" 2>/dev/null; then
+        # Mutex left behind by a killed reaper: drop it after 10 s
+        mtime=$(stat -c %Y "$reap" 2>/dev/null) || return 0
+        (( $(taw_now) - mtime >= 10 )) && rmdir "$reap" 2>/dev/null
+        sleep 0.1
+        return 0
+    fi
+    if [[ -d $lockdir ]] && _taw_lock_stale "$lockdir"; then
+        trash="$lockdir.stale.$$.$RANDOM"
+        if mv "$lockdir" "$trash" 2>/dev/null; then
+            taw_debug "Removed stale lock $lockdir"
+            rm -rf "$trash"
+        fi
+    fi
+    rmdir "$reap" 2>/dev/null
+    return 0
+}
+
 taw_lock_acquire() {
     # $1 = name, $2 = timeout in seconds
-    local lockdir="$TAW_RUNTIME_DIR/$1.lock" max=$(( ${2:-60} * 10 )) waited=0 pid
+    local lockdir="$TAW_RUNTIME_DIR/$1.lock" max=$(( ${2:-60} * 10 )) waited=0
     taw_ensure_dir "$TAW_RUNTIME_DIR" 700
     while ! mkdir "$lockdir" 2>/dev/null; do
-        pid=$(cat "$lockdir/pid" 2>/dev/null || true)
-        if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
-            taw_debug "Removed stale lock of PID $pid"
-            rm -rf "$lockdir"
+        if _taw_lock_stale "$lockdir"; then
+            _taw_lock_reap "$lockdir"
             continue
         fi
         if (( waited >= max )); then
@@ -310,7 +360,7 @@ taw_lock_acquire() {
         waited=$((waited + 1))
         sleep 0.1
     done
-    printf '%s\n' "$$" >"$lockdir/pid"
+    printf '%s %s\n' "$$" "$(_taw_pid_start "$$")" >"$lockdir/pid"
     _TAW_HELD_LOCK=$lockdir
     return 0
 }

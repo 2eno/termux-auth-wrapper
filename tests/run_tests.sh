@@ -431,6 +431,49 @@ unset MOCK_FP MOCK_FP_DELAY
 assert_eq "parallel calls share one dialog" 1 "$(fp_count)"
 run sudo -K
 
+# SIGTERM during the dialog leaves no lock behind
+TAW_RUNTIME_DIR="$TMPDIR/termux-auth-wrapper-$(id -u)"
+export MOCK_FP=success MOCK_FP_DELAY=2
+sudo true >/dev/null 2>&1 &
+wpid=$!
+sleep 0.7
+kill -TERM "$wpid"
+wait "$wpid" 2>/dev/null
+unset MOCK_FP MOCK_FP_DELAY
+assert_eq "SIGTERM during the dialog leaves no lock" "no" "$([[ -e $TAW_RUNTIME_DIR/auth.lock ]] && echo yes || echo no)"
+run sudo -K
+
+# A pid-less lock older than the grace period is taken over
+mkdir -p "$TAW_RUNTIME_DIR/auth.lock"
+touch -d '1 minute ago' "$TAW_RUNTIME_DIR/auth.lock"
+: >"$FP_CALLS"
+MOCK_FP=success run sudo true
+assert_eq "stale pid-less lock is taken over" 0 "$RC"
+assert_eq "stale pid-less lock: dialog ran" 1 "$(fp_count)"
+assert_eq "stale pid-less lock released afterwards" "no" "$([[ -e $TAW_RUNTIME_DIR/auth.lock ]] && echo yes || echo no)"
+run sudo -K
+
+# A pid-less lock within the grace period is NOT taken over
+mkdir -p "$TAW_RUNTIME_DIR/auth.lock"
+: >"$FP_CALLS"
+MOCK_FP=success TAW_LOCK_TIMEOUT=1 TAW_LOCK_NOPID_GRACE=60 run sudo true
+assert_eq "fresh pid-less lock -> timeout" 1 "$RC"
+assert_eq "fresh pid-less lock: no dialog" 0 "$(fp_count)"
+assert_eq "fresh pid-less lock is left alone" "yes" "$([[ -d $TAW_RUNTIME_DIR/auth.lock ]] && echo yes || echo no)"
+rmdir "$TAW_RUNTIME_DIR/auth.lock"
+run sudo -K
+
+# Several waiters on one stale lock: exactly one winner / one dialog
+mkdir -p "$TAW_RUNTIME_DIR/auth.lock"
+touch -d '1 minute ago' "$TAW_RUNTIME_DIR/auth.lock"
+: >"$FP_CALLS"
+export MOCK_FP=success MOCK_FP_DELAY=1
+for i in 1 2 3 4 5; do sudo true >/dev/null 2>&1 & done
+wait
+unset MOCK_FP MOCK_FP_DELAY
+assert_eq "parallel waiters on a stale lock share one dialog" 1 "$(fp_count)"
+run sudo -K
+
 # =============================================================================
 section "Fallbacks"
 write_config "FALLBACK_MODE=none"
