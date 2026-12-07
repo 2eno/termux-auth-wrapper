@@ -304,9 +304,11 @@ TAW_AUTH_CACHE_TIMEOUT=0 ssh server     # guaranteed fingerprint this time
 ### Fallback PIN
 
 ```bash
-termux-auth set-pin                  # enter the PIN twice -> salted SHA-256 hash
+termux-auth set-pin                  # enter the PIN twice -> salted PBKDF2-SHA256 hash (100k iterations)
 termux-auth config edit              # set FALLBACK_MODE=pin
 ```
+
+After 5 wrong PINs (counted across calls, stored in the state dir) the PIN is locked with an exponentially growing wait (30 s, 60 s, … max 1 h) and each failure/lockout is written to the audit log. Hashes of the old `sha256:` format are still accepted; re-run `set-pin` to upgrade. PBKDF2 needs `openssl-tool` (OpenSSL ≥ 3); without it `set-pin` falls back to the weak old format. Even so, a 4–6 digit PIN stays brute-forceable offline if the config file leaks.
 
 The PIN is only a stopgap for devices or situations without biometrics. It is only offered for
 `unavailable` (for `rejected` only with `FALLBACK_ON_REJECT=true`) and needs a terminal.

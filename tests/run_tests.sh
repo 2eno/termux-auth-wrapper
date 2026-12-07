@@ -544,7 +544,7 @@ if command -v python3 >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     run $TTY "New fallback PIN=4711" "Repeat PIN=4711" -- termux-auth set-pin
     assert_eq "set-pin exit code 0" 0 "$RC"
-    assert_contains "set-pin stores a hash" 'FALLBACK_PIN_HASH="sha256:' "$(cat "$HOME/.config/termux-auth-wrapper/config.conf")"
+    assert_contains "set-pin stores a hash in the new PBKDF2 format" 'FALLBACK_PIN_HASH="sha256i:100000:' "$(cat "$HOME/.config/termux-auth-wrapper/config.conf")"
     assert_not_contains "PIN not stored in plain text" "4711" "$(cat "$HOME/.config/termux-auth-wrapper/config.conf")"
     # shellcheck disable=SC2086
     MOCK_FP=nohw run $TTY "Fallback PIN=4711" -- sudo id -u
@@ -553,6 +553,25 @@ if command -v python3 >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     MOCK_FP=nohw run $TTY "(1/3)=0000" "(2/3)=1111" "(3/3)=2222" -- sudo id -u
     assert_eq "PIN fallback with a wrong PIN -> denied" 1 "$RC"
+    # shellcheck disable=SC2086
+    MOCK_FP=nohw run $TTY "(1/3)=0000" "(2/3)=1111" "(3/3)=2222" -- sudo id -u
+    assert_eq "5th wrong PIN -> denied" 1 "$RC"
+    assert_contains "lockout message after 5 failures" "PIN locked" "$OUT"
+    assert_contains "audit: lockout entry" "PIN locked after 5 failed attempts" "$(cat "$AUDIT_LOG")"
+    # shellcheck disable=SC2086
+    MOCK_FP=nohw run $TTY "Fallback PIN=4711" -- sudo id -u
+    assert_eq "correct PIN during the lockout -> still denied" 1 "$RC"
+    assert_not_contains "no prompt during the lockout" "Fallback PIN" "$OUT"
+    rm -f "$(dirname "$AUDIT_LOG")/pin-fail"
+    # shellcheck disable=SC2086
+    MOCK_FP=nohw run $TTY "Fallback PIN=4711" -- sudo id -u
+    assert_eq "PIN works again once the lockout is cleared" 0 "$RC"
+    # Legacy hash format keeps working
+    legacy=$(printf "abc123:4711" | sha256sum | cut -d" " -f1)
+    write_config "FALLBACK_MODE=pin" "FALLBACK_PIN_HASH=\"sha256:abc123:$legacy\""
+    # shellcheck disable=SC2086
+    MOCK_FP=nohw run $TTY "Fallback PIN=4711" -- sudo id -u
+    assert_eq "legacy sha256 hash still accepted" 0 "$RC"
     # shellcheck disable=SC2086
     MOCK_FP=fail run $TTY "Fallback PIN=4711" -- sudo true
     assert_eq "PIN not offered after a rejected fingerprint" 1 "$RC"
