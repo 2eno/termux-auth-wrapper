@@ -328,6 +328,9 @@ taw_lock_release() {
 taw_audit() {
     taw_is_true "${TAW_AUDIT_LOG:-true}" || return 0
     local log="$TAW_STATE_DIR/audit.log"
+    # One entry = one line: control characters (newlines etc.) must not forge log lines.
+    local _m=${1:-} _p=${2:-} _d=${3:-}
+    _m=${_m//[[:cntrl:]]/ }; _p=${_p//[[:cntrl:]]/ }; _d=${_d//[[:cntrl:]]/ }
     {
         taw_ensure_dir "$TAW_STATE_DIR" 700
         if [[ -f $log ]] && (( $(wc -c <"$log") > 1048576 )); then
@@ -335,7 +338,7 @@ taw_audit() {
         fi
         printf '%s pid=%s ppid=%s comp=%s result=%s method=%s %s\n' \
             "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$PPID" "$TAW_COMPONENT" \
-            "$1" "$2" "${3:-}" >>"$log"
+            "$_m" "$_p" "$_d" >>"$log"
         chmod 600 "$log"
     } 2>/dev/null || true
     return 0

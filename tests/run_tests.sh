@@ -379,6 +379,19 @@ MOCK_FP=success run "$ROOT/script.sh"
 assert_eq "sudo from a script is found via PATH" "$(id -u)" "$OUT"
 
 # =============================================================================
+section "Audit log injection"
+write_config "AUDIT_LOG_ARGS=true"
+AUDIT_LOG="${TAW_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/termux-auth-wrapper}/audit.log"
+rm -f "$AUDIT_LOG"
+MOCK_FP=success run sudo true $'a\nb' $'2026-01-01T00:00:00+0000 pid=1 ppid=1 comp=sudo result=success method=fingerprint cmd=x'
+assert_eq "audit: newline in argument -> exactly one line per authentication" 1 "$(wc -l <"$AUDIT_LOG" | tr -d ' ')"
+rm -f "$AUDIT_LOG"
+write_config "AUDIT_LOG_ARGS=false"
+MOCK_FP=success run sudo $'a\nb'
+assert_eq "audit: newline in command (ARGS=false) -> one line" 1 "$(wc -l <"$AUDIT_LOG" | tr -d ' ')"
+write_config
+
+# =============================================================================
 section "Auth cache & locking"
 write_config "AUTH_CACHE_TIMEOUT=300"
 : >"$FP_CALLS"
