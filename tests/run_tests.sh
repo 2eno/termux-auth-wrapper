@@ -418,6 +418,25 @@ unset MOCK_FP MOCK_FP_DELAY
 assert_eq "parallel calls share one dialog" 1 "$(fp_count)"
 run sudo -K
 
+# SIGTERM during the dialog leaves no lock behind
+TAW_RUNTIME_DIR="$TMPDIR/termux-auth-wrapper-$(id -u)"
+export MOCK_FP=success MOCK_FP_DELAY=2
+sudo true >/dev/null 2>&1 &
+wpid=$!
+sleep 0.7
+kill -TERM "$wpid"
+wait "$wpid" 2>/dev/null
+unset MOCK_FP MOCK_FP_DELAY
+assert_eq "SIGTERM during the dialog leaves no lock" "no" "$([[ -e $TAW_RUNTIME_DIR/auth.lock ]] && echo yes || echo no)"
+run sudo -K
+
+# A pid-less lock older than the grace period is taken over
+mkdir -p "$TAW_RUNTIME_DIR/auth.lock"
+touch -d '1 minute ago' "$TAW_RUNTIME_DIR/auth.lock"
+MOCK_FP=success run sudo true
+assert_eq "stale pid-less lock is taken over" 0 "$RC"
+run sudo -K
+
 # =============================================================================
 section "Fallbacks"
 write_config "FALLBACK_MODE=none"
