@@ -363,9 +363,17 @@ cmd_set_pin() {
     [[ $p1 == "$p2" ]] || taw_die "The entries do not match."
     (( ${#p1} >= 4 )) || taw_die "PIN too short."
     salt=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
-    hash=$(taw_pin_hash "$salt" "$p1")
-    p1="" p2=""
-    _config_set FALLBACK_PIN_HASH "sha256:$salt:$hash"
+    if taw_pin_have_pbkdf2; then
+        hash=$(taw_pin_hash "$salt" "$p1" "$TAW_PIN_ITERATIONS") || taw_die "Hashing the PIN failed."
+        p1="" p2=""
+        _config_set FALLBACK_PIN_HASH "sha256i:$TAW_PIN_ITERATIONS:$salt:$hash"
+    else
+        taw_warn "OpenSSL >= 3 not found – storing a weak single-round hash. Install: pkg install openssl-tool"
+        hash=$(taw_pin_hash "$salt" "$p1")
+        p1="" p2=""
+        _config_set FALLBACK_PIN_HASH "sha256:$salt:$hash"
+    fi
+    rm -f "$TAW_STATE_DIR/pin-fail" 2>/dev/null || true
     taw_ok "PIN stored in $TAW_CONFIG_FILE"
     [[ $TAW_FALLBACK_MODE == pin ]] || taw_hint "To activate it, set in the config: FALLBACK_MODE=pin"
 }

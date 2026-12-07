@@ -79,33 +79,110 @@ taw_cache_clear() {
 }
 
 # --- Fallback ----------------------------------------------------------------
+TAW_PIN_ITERATIONS=${TAW_PIN_ITERATIONS:-100000}
+TAW_PIN_LOCK_AFTER=5      # failed attempts (across calls) before the lockout starts
+TAW_PIN_LOCK_BASE=30      # seconds of the first lockout, doubles per further failure
+TAW_PIN_LOCK_MAX=3600
+
+# True if openssl can do PBKDF2 ("openssl kdf" needs OpenSSL >= 3.0).
+taw_pin_have_pbkdf2() {
+    command -v openssl >/dev/null 2>&1 || return 1
+    openssl kdf -keylen 8 -kdfopt digest:SHA256 -kdfopt pass:x -kdfopt salt:y \
+        -kdfopt iter:1 PBKDF2 >/dev/null 2>&1
+}
+
 taw_pin_hash() {
-    # $1 = salt, $2 = PIN
-    printf '%s:%s' "$1" "$2" | sha256sum | cut -d' ' -f1
+    # $1 = salt, $2 = PIN, $3 = iterations (empty/absent = legacy single SHA-256)
+    if [[ -z ${3:-} ]]; then
+        printf '%s:%s' "$1" "$2" | sha256sum | cut -d' ' -f1
+        return
+    fi
+    # PBKDF2-HMAC-SHA256; the PIN is hex-encoded so any character is safe in argv.
+    local hexpin out
+    hexpin=$(printf '%s' "$2" | od -An -tx1 | tr -d ' \n')
+    out=$(openssl kdf -keylen 32 -binary -kdfopt digest:SHA256 -kdfopt "hexpass:$hexpin" \
+        -kdfopt "salt:$1" -kdfopt "iter:$3" PBKDF2 2>/dev/null | od -An -tx1 | tr -d ' \n') || return 1
+    [[ ${#out} == 64 ]] || return 1
+    printf '%s' "$out"
+}
+
+# --- PIN failure counter (across calls) ---
+_taw_pin_state_file() { printf '%s/pin-fail' "$TAW_STATE_DIR"; }
+
+# Prints the remaining lockout seconds (0 = not locked).
+_taw_pin_lock_remaining() {
+    local f count=0 last=0 wait left
+    f=$(_taw_pin_state_file)
+    [[ -f $f ]] && read -r count last <"$f" 2>/dev/null
+    [[ $count =~ ^[0-9]+$ && $last =~ ^[0-9]+$ ]] || { printf 0; return; }
+    (( count >= TAW_PIN_LOCK_AFTER )) || { printf 0; return; }
+    wait=$(( count - TAW_PIN_LOCK_AFTER ))
+    (( wait > 7 )) && wait=7
+    wait=$(( TAW_PIN_LOCK_BASE << wait ))
+    (( wait > TAW_PIN_LOCK_MAX )) && wait=$TAW_PIN_LOCK_MAX
+    left=$(( last + wait - $(taw_now) ))
+    (( left > 0 )) || left=0
+    printf '%s' "$left"
+}
+
+_taw_pin_fail_record() {
+    local f count=0 last=0
+    f=$(_taw_pin_state_file)
+    [[ -f $f ]] && read -r count last <"$f" 2>/dev/null
+    [[ $count =~ ^[0-9]+$ ]] || count=0
+    count=$(( count + 1 ))
+    (( count > 1000 )) && count=1000
+    taw_ensure_dir "$TAW_STATE_DIR" 700
+    (umask 077; printf '%s %s\n' "$count" "$(taw_now)" >"$f") 2>/dev/null || true
+    taw_audit denied pin "wrong PIN (failure #$count)"
+    if (( count == TAW_PIN_LOCK_AFTER )); then
+        taw_audit denied pin "PIN locked after $count failed attempts"
+    fi
 }
 
 _taw_fallback_pin() {
-    local stored=$TAW_FALLBACK_PIN_HASH salt hash pin try
-    if [[ ! $stored =~ ^sha256:([A-Za-z0-9]+):([0-9a-f]{64})$ ]]; then
+    local stored=$TAW_FALLBACK_PIN_HASH salt hash iter="" pin try left
+    if [[ $stored =~ ^sha256i:([0-9]+):([A-Za-z0-9]+):([0-9a-f]{64})$ ]]; then
+        iter=${BASH_REMATCH[1]} salt=${BASH_REMATCH[2]} hash=${BASH_REMATCH[3]}
+        if ! taw_pin_have_pbkdf2; then
+            taw_err "The stored PIN hash needs OpenSSL >= 3 (openssl kdf)."
+            taw_hint "Install it with: pkg install openssl-tool"
+            return 1
+        fi
+    elif [[ $stored =~ ^sha256:([A-Za-z0-9]+):([0-9a-f]{64})$ ]]; then
+        salt=${BASH_REMATCH[1]} hash=${BASH_REMATCH[2]}
+    else
         taw_err "FALLBACK_MODE=pin, but FALLBACK_PIN_HASH is not set/invalid."
         taw_hint "Set a PIN with: termux-auth set-pin"
         return 1
     fi
-    salt=${BASH_REMATCH[1]}
-    hash=${BASH_REMATCH[2]}
     if ! taw_have_tty; then
         taw_err "The PIN fallback needs a terminal (/dev/tty) – not possible in the background."
+        return 1
+    fi
+    left=$(_taw_pin_lock_remaining)
+    if (( left > 0 )); then
+        taw_err "PIN locked after too many failed attempts – try again in ${left}s."
+        taw_audit denied pin "PIN locked (${left}s remaining)"
         return 1
     fi
     for try in 1 2 3; do
         printf '[%s] Fallback PIN (%s/3): ' "$TAW_COMPONENT" "$try" >/dev/tty
         IFS= read -r -s pin </dev/tty || pin=""
         printf '\n' >/dev/tty
-        if [[ -n $pin && $(taw_pin_hash "$salt" "$pin") == "$hash" ]]; then
+        if [[ -n $pin && $(taw_pin_hash "$salt" "$pin" "$iter") == "$hash" ]]; then
             pin=""
+            rm -f "$(_taw_pin_state_file)" 2>/dev/null || true
             return 0
         fi
         taw_warn "Wrong PIN."
+        _taw_pin_fail_record
+        left=$(_taw_pin_lock_remaining)
+        if (( left > 0 )); then
+            taw_err "PIN locked after too many failed attempts – try again in ${left}s."
+            pin=""
+            return 1
+        fi
     done
     pin=""
     return 1
