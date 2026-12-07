@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -11,5 +14,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Dependencies
         run: sudo apt-get update && sudo apt-get install -y jq shellcheck
+      - name: Shellcheck
+        run: shellcheck -x -P SCRIPTDIR install.sh uninstall.sh lib/*.sh wrappers/* bin/termux-auth
       - name: Test suite
+        env:
+          CI: '1'
         run: tests/run_tests.sh -v
